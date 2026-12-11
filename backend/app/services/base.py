@@ -75,6 +75,14 @@ class BaseModuleService:
         target = self.ACTION_RULES.get(action)
         if target is None:
             return None, f"动作「{action}」不属于{self.MODULE}可执行范围"
+        if self.STATUS_ORDER and entry.get("status") == self.STATUS_ORDER[-1]:
+            # 已撤回是终态：不能凭后续动作把记录改回任何在用状态。
+            if target != self.STATUS_ORDER[-1]:
+                return None, (
+                    f"{self.ENTITY}{self.STATUS_ORDER[-1]}，"
+                    f"不能再次执行「{action}」改回{target}"
+                )
+            return entry, f"{self.ENTITY}{self.STATUS_ORDER[-1]}"
         hold = self.ACTION_HOLD
         if hold and action == hold['action']:
             field = hold['match_field']

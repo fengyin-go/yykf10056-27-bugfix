@@ -29,3 +29,20 @@ class EntryPayload(BaseModel):
 class ActionPayload(BaseModel):
     action: str
     remark: str | None = None
+
+
+class DriverFactPayload(BaseModel):
+    """司机按原联登记现场事实：实际接单或到场。"""
+
+    accepted: bool = False
+    arrived: bool = False
+    reported_at: str | None = None
+    driver: str | None = None
+    request_id: str | None = None
+
+
+class DispatchPayload(BaseModel):
+    """凭撤派核验凭据办理下一张作业单的派工占用。"""
+
+    task_id: int | None = None
+    request_id: str | None = None

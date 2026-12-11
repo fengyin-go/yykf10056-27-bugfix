@@ -77,3 +77,28 @@ npm run dev
 - 各模块的校验和状态流转位于对应的服务文件中。
 - 列表接口统一返回 `{ items, total, page, size }`，动作接口统一返回 `{ ok, message }`。
 - 状态流转只允许在 `app/services` 里改，路由层不做业务判断。
+- `已撤回` 是终态：已撤回的记录不能再执行其它动作改回在用状态。
+
+## 撤派核验与派工办理
+
+作业单撤回后不再允许重新发送，改为在原单上留下撤派核验凭据，供农机调度
+承接后续核验和下一张作业单的派工办理。相关逻辑在
+`app/services/dispatch.py`（凭据与占用账本）以及 `task.py` / `machine.py`。
+
+| 接口 | 说明 |
+| --- | --- |
+| `GET /api/business/task-withdrawal/{task_id}` | 通知工作台查看已撤回原单的凭据、原联事实与下一张可派作业单 |
+| `POST /api/business/task-driver-fact/{task_id}` | 按原联登记司机实际接单/到场事实（撤回前后都可回查） |
+| `GET /api/business/machine-credential/{credential}` | 农机调度凭撤派核验凭据关联原通知并区分可派单 |
+| `POST /api/business/machine-old-link-fact/{link}` | 司机拿旧联在农机工作台登记此前已到场的事实 |
+| `GET /api/business/machine-old-link/{link}` | 按原联回查司机已实际接单/到场的事实 |
+| `POST /api/business/machine-dispatch/{credential}` | 凭凭据实际办理下一张作业单的派工占用（按 `request_id` 幂等） |
+| `GET /api/business/machine-state/{machine}` | 本机仍可派的单、待核占用在等哪笔现场应答、何时可交机 |
+
+规则：
+
+- 同一时段、同一台机器只能有一笔有效派工；第二笔会被记为「冲突」，不会生效。
+- 占用先记为「待核」，等原联司机实际到场或接单应答后再转「有效」并拍清可交机时点。
+- 撤回、司机事实与派工占用在同一事务内写入；断线重连重放同一 `request_id` 会回到同一笔办理。
+
+回归测试：`cd backend && .venv/bin/python -m unittest discover -s tests -v`

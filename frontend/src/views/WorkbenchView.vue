@@ -73,9 +73,9 @@
     <div v-if="showCreate" class="modal-backdrop" data-testid="create-modal">
       <form class="modal" @submit.prevent="submitCreate">
         <h3>登记{{ meta.entity }}</h3>
-        <label v-for="field in meta.fields" :key="field" class="create-field">
+        <label v-for="field in createFields" :key="field" class="create-field">
           <span>{{ field }}</span>
-          <input v-model="createValues[field]" :data-testid="`create-${field}`" :required="meta.fields.slice(0, 3).includes(field)" />
+          <input v-model="createValues[field]" :data-testid="`create-${field}`" :required="createFields.slice(0, 3).includes(field)" />
         </label>
         <div class="page-actions">
           <button class="btn" type="button" @click="showCreate = false">取消</button>
@@ -103,6 +103,50 @@
       </div>
       <pre v-if="crossResult" class="cross-result" data-testid="cross-result">{{ formattedResult }}</pre>
     </div>
+
+    <!-- 撤派核验：通知工作台看凭据，农机调度凭凭据核验并办理下一张派工 -->
+    <div v-if="verificationPanel" class="cross-module" data-testid="verification-panel">
+      <h3>{{ props.moduleKey === 'machine' ? '凭撤派核验凭据办理' : '撤派核验凭据' }}</h3>
+
+      <div class="filter-bar">
+        <label class="filter-item">
+          <span>撤派核验凭据</span>
+          <input v-model="credentialInput" data-testid="credential-input" placeholder="WDR-0001-1" />
+        </label>
+        <label class="filter-item">
+          <span>作业单 id（可选）</span>
+          <input v-model="targetTaskInput" data-testid="target-task-input" placeholder="留空则按凭据顺延下一张" />
+        </label>
+        <button class="btn" data-testid="verify-credential" type="button" @click="verifyCredential">
+          核验凭据
+        </button>
+        <button
+          v-if="props.moduleKey === 'machine'"
+          class="btn primary"
+          data-testid="dispatch-next"
+          type="button"
+          @click="dispatchNext"
+        >
+          办理下一张作业单派工
+        </button>
+      </div>
+
+      <div v-if="oldLinkInputVisible" class="filter-bar">
+        <label class="filter-item">
+          <span>原联（旧联）</span>
+          <input v-model="oldLinkInput" data-testid="old-link-input" placeholder="原登记编号" />
+        </label>
+        <button class="btn" data-testid="record-old-arrival" type="button" @click="recordOldLink(true)">
+          登记此前已到场
+        </button>
+        <button class="btn" data-testid="record-old-accepted" type="button" @click="recordOldLink(false)">
+          登记此前已接单
+        </button>
+      </div>
+
+      <p v-if="verificationMessage" class="page-foot" data-testid="verification-message">{{ verificationMessage }}</p>
+      <pre v-if="verificationResult" class="cross-result" data-testid="verification-result">{{ verificationFormatted }}</pre>
+    </div>
   </section>
 </template>
 
@@ -129,6 +173,9 @@ const filterFields = meta.fields.slice(0, 3)
 const showCreate = ref(false)
 const creating = ref(false)
 const createValues = ref<Record<string, string>>({})
+// 撤派核验凭据、撤回时刻由撤回动作回填，不在登记表单里手填。
+const READONLY_FIELDS = ['撤派核验凭据', '撤回时刻']
+const createFields = meta.fields.filter((field) => !READONLY_FIELDS.includes(field))
 const stats = computed(() => [
   { label: meta.metrics[0], value: total.value },
   { label: meta.metrics[1], value: rows.value.filter((row) => row.status === meta.statuses[1]).length },
@@ -159,7 +206,7 @@ async function exportRows() {
 }
 
 function openCreate() {
-  createValues.value = Object.fromEntries(meta.fields.map((field) => [field, '']))
+  createValues.value = Object.fromEntries(createFields.map((field) => [field, '']))
   errorMessage.value = ''
   showCreate.value = true
 }
@@ -186,7 +233,10 @@ async function runAction(action: string, row: EntryRow) {
     if (!result.ok) throw new Error(result.message)
     await reload()
   } catch (error) {
-    errorMessage.value = error instanceof Error ? error.message : '操作失败'
+    const detail = error instanceof Error ? error.message : '操作失败'
+    // 动作被服务端拒绝时也回读一次，页面状态以服务端为准，同时保留拒绝原因。
+    await reload()
+    errorMessage.value = detail
   }
 }
 
@@ -231,5 +281,71 @@ async function fetchCrossData(endpoint: string) {
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : '跨模块查询失败'
   }
+}
+
+// ---- 撤派核验与派工办理 ----
+const verificationPanel = computed(() => ['task', 'machine'].includes(props.moduleKey))
+const oldLinkInputVisible = computed(() => props.moduleKey === 'machine')
+const credentialInput = ref('')
+const targetTaskInput = ref('')
+const oldLinkInput = ref('')
+const verificationResult = ref<Record<string, unknown> | null>(null)
+const verificationMessage = ref('')
+
+const verificationFormatted = computed(() =>
+  verificationResult.value ? JSON.stringify(verificationResult.value, null, 2) : '',
+)
+
+async function verificationRequest(url: string, init?: RequestInit) {
+  verificationMessage.value = ''
+  try {
+    const response = await request(url, init)
+    const payload = await response.json()
+    if (!response.ok || payload.ok === false) {
+      throw new Error(payload.detail || payload.error || payload.message || '办理未成功')
+    }
+    verificationResult.value = payload
+    verificationMessage.value = payload.message || '办理完成'
+    await reload()
+  } catch (error) {
+    verificationMessage.value = error instanceof Error ? error.message : '办理失败'
+  }
+}
+
+async function verifyCredential() {
+  const credential = credentialInput.value.trim()
+  if (!credential) {
+    verificationMessage.value = '请先填写撤派核验凭据'
+    return
+  }
+  await verificationRequest(`/api/business/machine-credential/${encodeURIComponent(credential)}`)
+}
+
+async function dispatchNext() {
+  const credential = credentialInput.value.trim()
+  if (!credential) {
+    verificationMessage.value = '请先填写撤派核验凭据'
+    return
+  }
+  const taskId = targetTaskInput.value.trim()
+  await verificationRequest(`/api/business/machine-dispatch/${encodeURIComponent(credential)}`, {
+    method: 'POST',
+    body: JSON.stringify({
+      task_id: taskId ? Number(taskId) : null,
+      request_id: `ui-${Date.now()}`,
+    }),
+  })
+}
+
+async function recordOldLink(arrived: boolean) {
+  const link = oldLinkInput.value.trim()
+  if (!link) {
+    verificationMessage.value = '请先填写原联（旧联）编号'
+    return
+  }
+  await verificationRequest(`/api/business/machine-old-link-fact/${encodeURIComponent(link)}`, {
+    method: 'POST',
+    body: JSON.stringify({ accepted: true, arrived, reported_at: new Date().toISOString() }),
+  })
 }
 </script>

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Query
 
+from app.schemas import DispatchPayload, DriverFactPayload
 from app.services import SERVICES
 
 router = APIRouter(prefix="/api/business", tags=["跨模块业务"])
@@ -94,7 +95,7 @@ def drying_to_quality(batch_id: int):
 
 @router.get("/task-machine/{task_id}")
 def task_to_machine(task_id: int):
-    """任务调度 → 农机调配"""
+    """任务调度 → 农机调配：匹配农机，并分清真正仍可派的单。"""
     svc = SERVICES.get("task")
     if not svc:
         raise HTTPException(500, "task 服务未就绪")
@@ -102,6 +103,105 @@ def task_to_machine(task_id: int):
     if not result.get("ok"):
         raise HTTPException(404, result.get("error", "匹配失败"))
     return result
+
+
+@router.get("/task-withdrawal/{task_id}")
+def task_withdrawal(task_id: int):
+    """作业通知工作台：查看已撤回原单的撤派核验凭据与后续可办事项。"""
+    svc = SERVICES.get("task")
+    if not svc:
+        raise HTTPException(500, "task 服务未就绪")
+    result = svc.withdrawal_info(task_id)
+    if not result.get("ok"):
+        raise HTTPException(404, result.get("error", "撤派信息读取失败"))
+    return result
+
+
+@router.post("/task-driver-fact/{task_id}")
+def task_driver_fact(task_id: int, payload: DriverFactPayload):
+    """按原联登记司机实际接单/到场事实（撤回前后都回查得到）。"""
+    svc = SERVICES.get("task")
+    if not svc:
+        raise HTTPException(500, "task 服务未就绪")
+    fact, message = svc.record_driver_fact(
+        task_id,
+        accepted=payload.accepted,
+        arrived=payload.arrived,
+        reported_at=payload.reported_at,
+        driver=payload.driver,
+        request_id=payload.request_id,
+    )
+    if fact is None:
+        raise HTTPException(400, message)
+    return {"ok": True, "message": message, "fact": fact}
+
+
+@router.get("/machine-credential/{credential}")
+def machine_credential(credential: str):
+    """农机调度后续核验入口：凭撤派核验凭据关联原通知。"""
+    svc = SERVICES.get("machine")
+    if not svc:
+        raise HTTPException(500, "machine 服务未就绪")
+    result = svc.verify_credential(credential)
+    if not result.get("ok"):
+        raise HTTPException(404, result.get("error", "核验失败"))
+    return result
+
+
+@router.post("/machine-old-link-fact/{link}")
+def machine_old_link_fact(link: str, payload: DriverFactPayload):
+    """司机拿旧联在农机工作台实际登记此前已到场的事实。"""
+    svc = SERVICES.get("machine")
+    if not svc:
+        raise HTTPException(500, "machine 服务未就绪")
+    fact, message = svc.record_old_link_fact(
+        link=link,
+        accepted=payload.accepted,
+        arrived=payload.arrived,
+        reported_at=payload.reported_at,
+        driver=payload.driver,
+        request_id=payload.request_id,
+    )
+    if fact is None:
+        raise HTTPException(400, message)
+    return {"ok": True, "message": message, "fact": fact}
+
+
+@router.get("/machine-old-link/{link}")
+def machine_old_link(link: str):
+    """按原联回查司机在撤回前实际接单/到场的事实。"""
+    svc = SERVICES.get("machine")
+    if not svc:
+        raise HTTPException(500, "machine 服务未就绪")
+    result = svc.old_link_fact(link)
+    if not result.get("ok"):
+        raise HTTPException(404, result.get("error", "原联回查失败"))
+    return result
+
+
+@router.post("/machine-dispatch/{credential}")
+def machine_dispatch(credential: str, payload: DispatchPayload):
+    """凭撤派核验凭据实际办理下一张作业单的派工占用。"""
+    svc = SERVICES.get("machine")
+    if not svc:
+        raise HTTPException(500, "machine 服务未就绪")
+    record, message = svc.dispatch_next(
+        credential=credential,
+        task_id=payload.task_id,
+        request_id=payload.request_id,
+    )
+    if record is None:
+        raise HTTPException(400, message)
+    return {"ok": True, "message": message, "dispatch": record}
+
+
+@router.get("/machine-state/{machine}")
+def machine_state(machine: str):
+    """本机占用汇总：仍可派的单、待核占用在等哪笔现场应答、何时可交机。"""
+    svc = SERVICES.get("machine")
+    if not svc:
+        raise HTTPException(500, "machine 服务未就绪")
+    return svc.machine_state(machine)
 
 
 @router.get("/change-hold-plan")
